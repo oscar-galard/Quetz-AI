@@ -3,6 +3,7 @@ from typing import Annotated, Literal
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig
+from langchain_core.tools import ToolException
 from typing_extensions import TypedDict
 
 from langgraph.checkpoint.memory import MemorySaver
@@ -39,7 +40,9 @@ def after_composer_tools(state: ChatState) -> Literal["composer_agent", "context
     recent = messages[last_user + 1:]
     if any(isinstance(m, ToolMessage) and m.name == "create_step_plan" for m in recent):
         return "context_subagent"
-    if any(isinstance(m, ToolMessage) and m.name in ("run_plan", "code_now") for m in recent):
+    if any(isinstance(m, ToolMessage) and m.name == "run_plan" for m in recent):
+        return "coder_agent"
+    if any(isinstance(m, ToolMessage) and m.name == "code_now" and m.status != "error" for m in recent):
         return "coder_agent"
     if any(isinstance(m, ToolMessage) and m.name == "handoff_to_context_compiler" for m in recent):
         return "context_subagent"
@@ -61,7 +64,7 @@ async def coder_node(state: ChatState, config: RunnableConfig) -> dict:
     messages = state["messages"]
     last_user = max((i for i, m in enumerate(messages) if isinstance(m, HumanMessage)), default=-1)
     for msg in reversed(messages[last_user + 1:]):
-        if isinstance(msg, ToolMessage) and msg.name == "code_now":
+        if isinstance(msg, ToolMessage) and msg.name == "code_now" and msg.status != "error":
             await invoke_coder(msg.content, str(workspace), config)
             return {"messages": [AIMessage(content="Done.")]}
     plan = json.loads((workspace / "plan.json").read_text(encoding="utf-8"))
@@ -73,7 +76,10 @@ builder = StateGraph(ChatState)
 builder.add_node("composer_agent", composer_node)
 builder.add_node(
     "composer_tools",
-    ToolNode([read_project_file, create_step_plan, handoff_to_context_compiler, run_plan, code_now]),
+    ToolNode(
+        [read_project_file, create_step_plan, handoff_to_context_compiler, run_plan, code_now],
+        handle_tool_errors=(ToolException,),
+    ),
 )
 builder.add_node("context_subagent", context_c_node)
 builder.add_node("context_tools", ToolNode([read_skill_file, read_project_file, write_project_file]))

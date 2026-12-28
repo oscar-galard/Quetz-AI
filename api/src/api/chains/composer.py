@@ -16,7 +16,7 @@ load_dotenv()
 
 llm = ChatOpenAI(
     model="deepseek-flash",
-    temperature=0.6,
+    temperature=0.2,
     api_key=os.environ["DEEPSEEK_API_KEY"],
     base_url=os.environ.get("DEEPSEEK_API_BASE", "https://api.deepseek.com"),
 )
@@ -28,17 +28,21 @@ composser_prompt = ChatPromptTemplate.from_messages([
         "paths relative to it, and note that create_step_plan writes plan.json "
         "there. You are a helpful chat assistant. "
         "For a normal question, reply directly. "
-        "For a coding or file-change request that creates or edits just ONE "
-        "file (a hello world, a single example file, one function, or an edit "
-        "confined to one existing file), read that file with read_project_file "
-        "first if it exists, then call code_now with a complete prompt: goal, "
-        "the exact file path to create or edit, behavior/names/constraints, "
-        "and relevant context from the file. "
-        "For any coding work that will create or edit more than one file, or "
-        "needs skill/spec enrichment per step, read specs.md or agents.md with "
-        "read_project_file when needed, then call create_step_plan with the "
-        "fewest steps (one step is fine, no fixed step count). Each step needs "
-        "a goal and the skill names it requires. "
+        "Use code_now(path, prompt) ONLY to create ONE brand-new standalone "
+        "file that does not exist yet (e.g. a hello world script or a small "
+        "self-contained example) and needs no changes to any other file. "
+        "Give the exact relative path and a complete prompt: goal, behavior, "
+        "names, and constraints. Never use code_now for existing files, "
+        "Makefile/CMakeLists or build wiring, multi-file work, or non-trivial "
+        "design (like threading or ncurses). "
+        "For any change to an existing file, any work touching more than one "
+        "file, or non-trivial coding that benefits from spec/skill enrichment, "
+        "read specs.md or agents.md with read_project_file when needed, then "
+        "call create_step_plan with the fewest steps (one step is fine, no "
+        "fixed step count). Each step needs a goal and the skill names it "
+        "requires. The context compiler reads existing files and prepares "
+        "full self-contained prompts; the user reviews plan.json and confirms "
+        "before code is written. "
         "For a question that needs skill documentation, call "
         "handoff_to_context_compiler. "
         "If the user confirms they want to proceed with an existing plan, call "

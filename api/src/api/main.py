@@ -16,6 +16,11 @@ NODE_COLORS = {
     "context_subagent": "\033[38;2;216;202;255m",  # vibrant purple
     "coder_agent": "\033[38;2;83;255;117m",       # vibrant green
 }
+NODE_LABELS = {
+    "composer_agent": "composer_node",
+    "context_subagent": "context_compiler",
+    "coder_agent": "coder_node",
+}
 
 HEARTBEAT_SECONDS = 30
 HEARTBEAT = "\033[2m·\033[0m"
@@ -66,7 +71,7 @@ async def generate(payload: ChatRequest):
                 if isinstance(message, AIMessageChunk) and message.content:
                     node = metadata.get("langgraph_node")
                     if node != last_node and node in NODE_COLORS:
-                        yield f"\n{NODE_COLORS[node]}[{node}]\033[0m\n"
+                        yield f"\n{NODE_COLORS[node]}[{NODE_LABELS[node]}]\033[0m\n"
                         last_node = node
                     content = message.content if isinstance(message.content, str) else str(message.content)
                     yield content

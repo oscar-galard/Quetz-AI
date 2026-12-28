@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 
 from langchain_core.runnables import RunnableConfig
-from langchain_core.tools import tool
+from langchain_core.tools import ToolException, tool
 from pydantic import BaseModel
 
 SKILLS_ROOT = Path(__file__).parent / "skills"
@@ -48,16 +48,22 @@ def read_project_file(path: str, config: RunnableConfig) -> str:
 
 @tool
 def create_step_plan(steps: list[Step], config: RunnableConfig) -> str:
-    """Save the decomposed goal steps to plan.json; each step has a goal and required skill names."""
+    """Decompose coding work into steps saved to plan.json for enrichment and confirmation. Use for multi-file work, existing-file or build-file changes, or non-trivial tasks needing spec/skill enrichment."""
     payload = {"steps": [step.model_dump() for step in steps]}
     (_workspace(config) / "plan.json").write_text(json.dumps(payload, indent=2), encoding="utf-8")
     return json.dumps(payload, indent=2)
 
 
 @tool
-def code_now(prompt: str) -> str:
-    """Send one self-contained single-file coding prompt directly to the coder."""
-    return prompt
+def code_now(path: str, prompt: str, config: RunnableConfig) -> str:
+    """Fast path to create ONE brand-new standalone file directly with the coder. Only for new files that do not exist yet and need no changes to any other file."""
+    root = _workspace(config).resolve()
+    target = (root / path).resolve()
+    if not target.is_relative_to(root) or any(part.startswith(".") for part in target.relative_to(root).parts):
+        raise ToolException(f"Invalid project path: {path!r}")
+    if target.exists():
+        raise ToolException(f"File already exists: {path}. Use create_step_plan for changes to existing files.")
+    return f"File to create: {path}\n\n{prompt}"
 
 
 @tool

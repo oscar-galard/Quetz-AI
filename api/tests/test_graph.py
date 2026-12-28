@@ -11,7 +11,7 @@ from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 
-from api.chains.coder import CODER_SYSTEM
+from api.chains.coder import CODER_SYSTEM, invoke_coder
 from api.chains.composer import composser_prompt
 from api.chains.context_compiler import context_compiler_prompt
 from api.graph import graph
@@ -231,9 +231,9 @@ class GraphTests(unittest.TestCase):
                 "POST", "/api/generate", json={"message": "hello", "thread_id": "t2"}
             ) as response:
                 text = "".join(response.iter_text())
-        self.assertIn(f"{NODE_COLORS['context_subagent']}[context_subagent]\033[0m", text)
+        self.assertIn(f"{NODE_COLORS['context_subagent']}[context_compiler]\033[0m", text)
         self.assertIn("Compiled prompt", text)
-        self.assertNotIn("coder_agent", text)
+        self.assertNotIn("coder_node", text)
 
     def test_generate_endpoint_streams_tokens(self):
         fake_chain = (
@@ -249,7 +249,7 @@ class GraphTests(unittest.TestCase):
                 self.assertEqual(response.headers["content-type"], "text/plain; charset=utf-8")
         self.assertEqual(
             "".join(chunks),
-            f"\n{NODE_COLORS['composer_agent']}[composer_agent]\033[0m\nHi there",
+            f"\n{NODE_COLORS['composer_agent']}[composer_node]\033[0m\nHi there",
         )
         self.assertGreater(len(chunks), 1)
 
@@ -257,7 +257,7 @@ class GraphTests(unittest.TestCase):
         async def run():
             composer = AsyncMock(return_value=AIMessage(
                 content="",
-                tool_calls=[tool_call("code_now", {"prompt": "Create hello.py"}, "call_1")],
+                tool_calls=[tool_call("code_now", {"path": "hello.py", "prompt": "Create hello.py"}, "call_1")],
             ))
             context = AsyncMock()
             coder = AsyncMock(return_value=AIMessage(content="Wrote hello.py"))
@@ -271,10 +271,64 @@ class GraphTests(unittest.TestCase):
                     )
                 self.assertFalse((Path(tmp) / "plan.json").exists())
             coder.assert_awaited_once()
-            self.assertEqual(coder.await_args.args[0], "Create hello.py")
+            self.assertIn("Create hello.py", coder.await_args.args[0])
+            self.assertIn("hello.py", coder.await_args.args[0])
             self.assertEqual(coder.await_args.args[1], str(Path(tmp).resolve()))
             context.assert_not_awaited()
             self.assertEqual(result["messages"][-1].content, "Done.")
+
+        asyncio.run(run())
+
+    def test_code_now_rejects_existing_file_and_returns_to_composer(self):
+        async def run():
+            composer = AsyncMock(side_effect=[
+                AIMessage(content="", tool_calls=[tool_call("code_now", {"path": "main.cpp", "prompt": "Rewrite"}, "call_1")]),
+                AIMessage(content="main.cpp already exists; I can plan a rewrite instead."),
+            ])
+            coder = AsyncMock()
+            context = AsyncMock()
+            with tempfile.TemporaryDirectory() as tmp:
+                main_file = Path(tmp) / "main.cpp"
+                main_file.write_text("original content\n", encoding="utf-8")
+                with patch("api.graph.invoke_composer", composer), \
+                     patch("api.graph.invoke_context_compiler", context), \
+                     patch("api.graph.invoke_coder", coder):
+                    result = await graph.ainvoke(
+                        {"messages": [{"role": "user", "content": "rewrite main.cpp"}]},
+                        config={"configurable": {"thread_id": "guard", "cwd": tmp}},
+                    )
+                self.assertEqual(main_file.read_text(encoding="utf-8"), "original content\n")
+            coder.assert_not_awaited()
+            self.assertEqual(composer.await_count, 2)
+            error_tools = [m for m in result["messages"] if isinstance(m, ToolMessage) and m.name == "code_now"]
+            self.assertEqual(len(error_tools), 1)
+            self.assertEqual(error_tools[0].status, "error")
+            self.assertEqual(result["messages"][-1].content, "main.cpp already exists; I can plan a rewrite instead.")
+
+        asyncio.run(run())
+
+    def test_coder_makes_one_model_call_and_stops_after_writes(self):
+        async def run():
+            fake_llm = SimpleNamespace(ainvoke=AsyncMock(side_effect=[
+                AIMessage(
+                    content="Writing out.txt with the greeting.",
+                    tool_calls=[
+                        tool_call("read_project_file", {"path": "main.cpp"}, "r1"),
+                        tool_call("write_project_file", {"path": "out.txt", "content": "hi\n"}, "w1"),
+                    ],
+                ),
+                AIMessage(content="Let me review what I wrote..."),
+            ]))
+            with tempfile.TemporaryDirectory() as tmp, \
+                 patch("api.chains.coder.coder_llm", fake_llm):
+                reply = await invoke_coder(
+                    "Create out.txt",
+                    tmp,
+                    config={"configurable": {"cwd": tmp}},
+                )
+                self.assertEqual((Path(tmp) / "out.txt").read_text(encoding="utf-8"), "hi\n")
+            fake_llm.ainvoke.assert_awaited_once()
+            self.assertEqual(reply.content, "Writing out.txt with the greeting.")
 
         asyncio.run(run())
 
@@ -291,7 +345,7 @@ class GraphTests(unittest.TestCase):
             ) as response:
                 text = "".join(response.iter_text())
         self.assertIn(HEARTBEAT, text)
-        self.assertIn(f"{NODE_COLORS['coder_agent']}[coder_agent]\033[0m\nhello", text)
+        self.assertIn(f"{NODE_COLORS['coder_agent']}[coder_node]\033[0m\nhello", text)
 
 
 if __name__ == "__main__":
