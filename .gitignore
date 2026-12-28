@@ -1,0 +1,19 @@
+# secrets
+.env
+api/.env
+
+# python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+
+# C++ build outputs
+*.o
+cli/quetz-ai
+cli/chat_service_test
+
+# editor temp files
+.#*
+\#*#
+*~
