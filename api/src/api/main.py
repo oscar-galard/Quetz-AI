@@ -51,22 +51,34 @@ async def generate(payload: ChatRequest):
         stream = graph.astream(
             {"messages": [HumanMessage(content=payload.message)]},
             config=config,
-            stream_mode="messages",
+            stream_mode=["messages", "custom"],
         ).__aiter__()
         # Keep one pending anext across timeouts so the graph stream is never cancelled by a heartbeat.
+        loop = asyncio.get_running_loop()
+        last_yield = loop.time()
         pending = asyncio.create_task(anext(stream))
         try:
             while True:
-                done, _ = await asyncio.wait({pending}, timeout=HEARTBEAT_SECONDS)
+                # Measure silence in bytes sent to the client, not LangGraph events
+                # (reasoning/tool-arg chunks have content="" and must still trigger dots).
+                remaining = max(0.0, HEARTBEAT_SECONDS - (loop.time() - last_yield))
+                done, _ = await asyncio.wait({pending}, timeout=remaining)
                 if not done:
                     last_node = None
+                    last_yield = loop.time()
                     yield HEARTBEAT
                     continue
                 try:
-                    message, metadata = pending.result()
+                    mode, data = pending.result()
                 except StopAsyncIteration:
                     break
                 pending = asyncio.create_task(anext(stream))
+                if mode == "custom":
+                    if data:
+                        last_yield = loop.time()
+                        yield f"\n{NODE_COLORS['coder_agent']}\033[2m{data}\033[0m\n"
+                    continue
+                message, metadata = data
                 # ToolNode messages and tool-call chunks are not user-facing text.
                 if isinstance(message, AIMessageChunk) and message.content:
                     node = metadata.get("langgraph_node")
@@ -74,6 +86,7 @@ async def generate(payload: ChatRequest):
                         yield f"\n{NODE_COLORS[node]}[{NODE_LABELS[node]}]\033[0m\n"
                         last_node = node
                     content = message.content if isinstance(message.content, str) else str(message.content)
+                    last_yield = loop.time()
                     yield content
         finally:
             if not pending.done():

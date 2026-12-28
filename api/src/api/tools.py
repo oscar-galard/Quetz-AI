@@ -19,12 +19,6 @@ class Step(BaseModel):
 
 
 @tool
-def handoff_to_context_compiler() -> str:
-    """Hand the user's question to the context compiler for skill-backed answers."""
-    return "Handing off to the context compiler."
-
-
-@tool
 def read_skill_file(path: str) -> str:
     """Read a file from the skills knowledge base by its relative path (e.g. index.md)."""
     target = (SKILLS_ROOT / path).resolve()
@@ -48,10 +42,44 @@ def read_project_file(path: str, config: RunnableConfig) -> str:
 
 @tool
 def create_step_plan(steps: list[Step], config: RunnableConfig) -> str:
-    """Decompose coding work into steps saved to plan.json for enrichment and confirmation. Use for multi-file work, existing-file or build-file changes, or non-trivial tasks needing spec/skill enrichment."""
+    """Save a draft list of coding steps (goal, optional skills) to plan.json so the context compiler can build a unified plan."""
     payload = {"steps": [step.model_dump() for step in steps]}
     (_workspace(config) / "plan.json").write_text(json.dumps(payload, indent=2), encoding="utf-8")
     return json.dumps(payload, indent=2)
+
+
+class CompiledStep(BaseModel):
+    path: str
+    goal: str
+    prompt: str
+    skills: list[str] = []
+
+
+@tool
+def save_compiled_plan(steps: list[CompiledStep], config: RunnableConfig) -> str:
+    """Save the compiled one-file-per-step plan to plan.json; each step writes one unique file from a non-empty spec prompt."""
+    root = _workspace(config).resolve()
+    if not steps:
+        raise ToolException("Plan needs at least one step and every step must have a non-empty prompt and path.")
+    seen = set()
+    for s in steps:
+        if not s.path.strip() or not s.prompt.strip():
+            raise ToolException(f"Every step must have a non-empty prompt and path (failed on {s.path!r}).")
+        target = (root / s.path.strip()).resolve()
+        if (
+            Path(s.path).is_absolute()
+            or not target.is_relative_to(root)
+            or target == root / "plan.json"
+            or any(p.startswith(".") for p in target.relative_to(root).parts)
+        ):
+            raise ToolException(f"Invalid project file path for a step: {s.path!r}. Use a normal relative file path, never plan.json or dot-files.")
+        norm = target.relative_to(root).as_posix()
+        if norm in seen:
+            raise ToolException(f"Duplicate file path {norm!r}: each file must be written by exactly one step.")
+        seen.add(norm)
+    payload = {"steps": [step.model_dump() for step in steps]}
+    (root / "plan.json").write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    return f"Saved {len(steps)} compiled file steps to plan.json."
 
 
 @tool

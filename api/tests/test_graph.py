@@ -8,15 +8,22 @@ from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
-from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
+from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, ToolMessage
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
+from langchain_core.tools import ToolException
 
 from api.chains.coder import CODER_SYSTEM, invoke_coder
 from api.chains.composer import composser_prompt
-from api.chains.context_compiler import context_compiler_prompt
+from api.chains.context_compiler import context_compiler_prompt, invoke_context_compiler
 from api.graph import graph
 from api.main import HEARTBEAT, NODE_COLORS, app
-from api.tools import create_step_plan, read_project_file, read_skill_file, write_project_file
+from api.tools import (
+    create_step_plan,
+    read_project_file,
+    read_skill_file,
+    save_compiled_plan,
+    write_project_file,
+)
 
 
 def tool_call(name: str, args: dict, call_id: str):
@@ -57,97 +64,194 @@ class GraphTests(unittest.TestCase):
 
         asyncio.run(run())
 
-    def test_handoff_reads_skill_file_and_answers(self):
+    def test_composer_reads_skill_file_and_answers_without_context_compiler(self):
         async def run():
-            composer = AsyncMock(return_value=AIMessage(
-                content="",
-                tool_calls=[tool_call("handoff_to_context_compiler", {}, "call_1")],
-            ))
-            context = AsyncMock(side_effect=[
-                AIMessage(content="", tool_calls=[tool_call("read_skill_file", {"path": "index.md"}, "call_2")]),
-                AIMessage(content="FastAPI and Uvicorn skills apply."),
+            composer = AsyncMock(side_effect=[
+                AIMessage(content="", tool_calls=[tool_call("read_skill_file", {"path": "index.md"}, "call_1")]),
+                AIMessage(content="LangGraph and LangChain skills apply."),
             ])
+            context = AsyncMock()
             with tempfile.TemporaryDirectory() as tmp:
-                (Path(tmp) / "index.md").write_text("Backend skills index", encoding="utf-8")
-                with patch("api.tools.SKILLS_ROOT", Path(tmp)), \
+                skills = Path(tmp) / "skills"
+                skills.mkdir()
+                (skills / "index.md").write_text("Backend skills index", encoding="utf-8")
+                with patch("api.tools.SKILLS_ROOT", skills), \
                      patch("api.graph.invoke_composer", composer), \
                      patch("api.graph.invoke_context_compiler", context), \
                      patch("api.graph.invoke_coder", new=AsyncMock()) as coder:
                     result = await graph.ainvoke(
-                        {"messages": [{"role": "user", "content": "Which skills cover FastAPI?"}]},
-                        config={"configurable": {"thread_id": "skills"}},
+                        {"messages": [{"role": "user", "content": "Which skills cover LangGraph?"}]},
+                        config={"configurable": {"thread_id": "skills", "cwd": tmp}},
                     )
-            self.assertEqual(result["messages"][-1].content, "FastAPI and Uvicorn skills apply.")
+            self.assertEqual(result["messages"][-1].content, "LangGraph and LangChain skills apply.")
             coder.assert_not_awaited()
+            context.assert_not_awaited()
             tool_msgs = [m for m in result["messages"] if isinstance(m, ToolMessage)]
-            self.assertEqual(len(tool_msgs), 2)
-            self.assertIn("Backend skills index", tool_msgs[1].content)
-            self.assertEqual(context.await_count, 2)
+            self.assertEqual(len(tool_msgs), 1)
+            self.assertIn("Backend skills index", tool_msgs[0].content)
+            self.assertEqual(composer.await_count, 2)
 
         asyncio.run(run())
 
     def test_plan_flow_enriches_then_runs_steps(self):
         async def run():
-            steps = [
-                {"goal": "Scaffold React TS app", "skills": ["react-ts.md"]},
-                {"goal": "Add LangGraph endpoint", "skills": ["langgraph.md"]},
-            ]
+            steps = [{"goal": "Scaffold React TS app"}, {"goal": "Add LangGraph endpoint"}]
             composer = AsyncMock(side_effect=[
                 AIMessage(content="", tool_calls=[tool_call("create_step_plan", {"steps": steps}, "call_1")]),
                 AIMessage(content="", tool_calls=[tool_call("run_plan", {}, "call_5")]),
             ])
             enriched = {
                 "steps": [
-                    {"goal": steps[0]["goal"], "skills": steps[0]["skills"], "prompt": "Prompt 1"},
-                    {"goal": steps[1]["goal"], "skills": steps[1]["skills"], "prompt": "Prompt 2"},
+                    {"path": "app/models.py", "goal": steps[0]["goal"], "prompt": "Prompt 1", "skills": ["react-ts.md"]},
+                    {"path": "app/main.py", "goal": steps[1]["goal"], "prompt": "Prompt 2", "skills": ["langgraph.md"]},
                 ]
             }
-            context = AsyncMock(side_effect=[
-                AIMessage(content="", tool_calls=[
-                    tool_call("read_project_file", {"path": "specs.md"}, "call_2"),
-                    tool_call("read_skill_file", {"path": "index.md"}, "call_3"),
-                ]),
-                AIMessage(content="", tool_calls=[
-                    tool_call("read_skill_file", {"path": "react-ts.md"}, "call_4"),
-                    tool_call("write_project_file", {"path": "plan.json", "content": json.dumps(enriched)}, "call_4b"),
-                ]),
-                AIMessage(content="2 steps ready. Say proceed to run."),
-            ])
+
+            def save_and_reply(messages, cwd, config=None):
+                (Path(cwd) / "plan.json").write_text(json.dumps(enriched), encoding="utf-8")
+                return AIMessage(content="2 unified steps ready. Say proceed to run.")
+
+            async def fake_coder(prompt, cwd, config=None):
+                rel = {"Prompt 1": "app/models.py", "Prompt 2": "app/main.py"}[prompt]
+                target = Path(cwd) / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("# written\n", encoding="utf-8")
+                return AIMessage(content="ok")
+
+            context = AsyncMock(side_effect=save_and_reply)
             with tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
-                (root / "specs.md").write_text("Spec constraints", encoding="utf-8")
-                skills = root / "skills"
-                skills.mkdir()
-                (skills / "index.md").write_text("Directory Guide", encoding="utf-8")
-                (skills / "react-ts.md").write_text("React 19 rules", encoding="utf-8")
-                coder = AsyncMock(side_effect=[
-                    AIMessage(content="ok 1"),
-                    AIMessage(content="ok 2"),
-                ])
-                with patch("api.tools.SKILLS_ROOT", skills), \
-                     patch("api.graph.invoke_composer", composer), \
+                coder = AsyncMock(side_effect=fake_coder)
+                with patch("api.graph.invoke_composer", composer), \
                      patch("api.graph.invoke_context_compiler", context), \
                      patch("api.graph.invoke_coder", new=coder):
                     result = await graph.ainvoke(
                         {"messages": [{"role": "user", "content": "Build the app per specs.md"}]},
                         config={"configurable": {"thread_id": "plan", "cwd": str(root)}},
                     )
-                    self.assertEqual(result["messages"][-1].content, "2 steps ready. Say proceed to run.")
+                    self.assertEqual(result["messages"][-1].content, "2 unified steps ready. Say proceed to run.")
+                    coder.assert_not_awaited()
                     result = await graph.ainvoke(
                         {"messages": [{"role": "user", "content": "proceed"}]},
                         config={"configurable": {"thread_id": "plan", "cwd": str(root)}},
                     )
                     saved = json.loads((root / "plan.json").read_text(encoding="utf-8"))
             self.assertEqual(saved, enriched)
-            self.assertEqual(result["messages"][-1].content, "Done.")
+            self.assertIn("Wrote 2 files: app/models.py, app/main.py", result["messages"][-1].content)
             self.assertEqual([c.args[0] for c in coder.await_args_list], ["Prompt 1", "Prompt 2"])
             self.assertTrue(all(c.args[1] == str(root) for c in coder.await_args_list))
-            self.assertEqual(context.await_count, 3)
-            tool_contents = [m.content for m in result["messages"] if isinstance(m, ToolMessage)]
-            self.assertIn("Spec constraints", tool_contents)
-            self.assertIn("React 19 rules", tool_contents)
+            context.assert_awaited_once()
 
         asyncio.run(run())
+
+    def test_run_plan_on_uncompiled_plan_routes_to_context_compiler(self):
+        async def run():
+            composer = AsyncMock(return_value=AIMessage(
+                content="", tool_calls=[tool_call("run_plan", {}, "call_1")]
+            ))
+
+            def compile_plan(messages, cwd, config=None):
+                (Path(cwd) / "plan.json").write_text(
+                    json.dumps({"steps": [{"path": "a.py", "goal": "raw goal", "prompt": "compiled prompt"}]}),
+                    encoding="utf-8",
+                )
+                return AIMessage(content="Compiled unified plan. Say proceed to run.")
+
+            context = AsyncMock(side_effect=compile_plan)
+            coder = AsyncMock()
+            with tempfile.TemporaryDirectory() as tmp:
+                (Path(tmp) / "plan.json").write_text(
+                    json.dumps({"steps": [{"goal": "raw goal"}]}), encoding="utf-8"
+                )
+                with patch("api.graph.invoke_composer", composer), \
+                     patch("api.graph.invoke_context_compiler", context), \
+                     patch("api.graph.invoke_coder", coder):
+                    result = await graph.ainvoke(
+                        {"messages": [{"role": "user", "content": "proceed"}]},
+                        config={"configurable": {"thread_id": "uncompiled", "cwd": tmp}},
+                    )
+            coder.assert_not_awaited()
+            context.assert_awaited_once()
+            self.assertEqual(result["messages"][-1].content, "Compiled unified plan. Say proceed to run.")
+
+        asyncio.run(run())
+
+    def test_context_compiler_nudges_validates_and_keeps_reads_local(self):
+        async def run():
+            replies = iter([
+                AIMessage(content="Let me just summarize the draft without saving."),
+                AIMessage(content="", tool_calls=[
+                    tool_call("read_project_file", {"path": "specs.md"}, "r1"),
+                    tool_call("save_compiled_plan", {
+                        "steps": [{"path": "app/main.py", "goal": "g", "prompt": ""}]
+                    }, "bad_save"),
+                ]),
+                AIMessage(content="Still chatting without a valid save."),
+                AIMessage(content="", tool_calls=[
+                    tool_call("save_compiled_plan", {
+                        "steps": [{
+                            "path": "app/main.py",
+                            "goal": "g",
+                            "prompt": "Target file: app/main.py. Define create_app(store=None) -> FastAPI mounting routers.",
+                        }]
+                    }, "good_save"),
+                ]),
+                AIMessage(content="Unified architecture ready — proceed?"),
+            ])
+            snapshots = []
+
+            async def fake_ainvoke(payload, config=None):
+                snapshots.append(list(payload["messages"]))
+                return next(replies)
+
+            fake_chain = SimpleNamespace(ainvoke=fake_ainvoke)
+            input_messages = [
+                AIMessage(content="Checked workspace: specs.md exists, pyproject.toml absent."),
+                HumanMessage(content="Build a newsletter API"),
+            ]
+            with tempfile.TemporaryDirectory() as tmp:
+                (Path(tmp) / "specs.md").write_text("SPEC_DETAILS", encoding="utf-8")
+                with patch("api.chains.context_compiler.context_compiler_chain", fake_chain):
+                    reply = await invoke_context_compiler(
+                        input_messages,
+                        tmp,
+                        config={"configurable": {"cwd": tmp}},
+                    )
+                saved = json.loads((Path(tmp) / "plan.json").read_text(encoding="utf-8"))
+
+            self.assertEqual(reply.content, "Unified architecture ready — proceed?")
+            self.assertEqual(len(snapshots), 5)
+            self.assertEqual(len(input_messages), 2)
+            self.assertFalse(any(isinstance(m, ToolMessage) for m in input_messages))
+
+            first_msgs = snapshots[0]
+            self.assertEqual(len(first_msgs), 1)
+            self.assertIn("Build a newsletter API", first_msgs[0].content)
+            self.assertIn("pyproject.toml absent", first_msgs[0].content)
+            self.assertNotIn("SPEC_DETAILS", first_msgs[0].content)
+
+            self.assertIn("not saved the compiled plan", snapshots[1][-1].content)
+
+            contents = [str(m.content) for m in snapshots[3] if isinstance(m, ToolMessage)]
+            self.assertTrue(any("SPEC_DETAILS" in c for c in contents))
+            self.assertTrue(any("non-empty prompt" in c for c in contents))
+
+            self.assertEqual(saved["steps"][0]["path"], "app/main.py")
+
+        asyncio.run(run())
+
+    def test_save_compiled_plan_rejects_duplicate_and_unsafe_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = {"configurable": {"cwd": tmp}}
+            with self.assertRaises(ToolException):
+                save_compiled_plan.invoke({"steps": [
+                    {"path": "app/a.py", "goal": "a", "prompt": "spec a"},
+                    {"path": "app/a.py", "goal": "a2", "prompt": "spec a again"},
+                ]}, config=config)
+            for bad in ("plan.json", ".env", "../x.py"):
+                with self.assertRaises(ToolException):
+                    save_compiled_plan.invoke({"steps": [{"path": bad, "goal": "g", "prompt": "p"}]}, config=config)
+            self.assertFalse((Path(tmp) / "plan.json").exists())
 
     def test_create_step_plan_writes_json(self):
         steps = [{"goal": "Simple goal", "skills": []}]
@@ -219,18 +323,30 @@ class GraphTests(unittest.TestCase):
     def test_generate_endpoint_labels_context_subagent_in_purple(self):
         composer = AsyncMock(return_value=AIMessage(
             content="",
-            tool_calls=[tool_call("handoff_to_context_compiler", {}, "call_1")],
+            tool_calls=[tool_call("create_step_plan", {"steps": [{"goal": "g"}]}, "call_1")],
         ))
-        context_chain = (
-            ChatPromptTemplate.from_messages([MessagesPlaceholder("messages")])
-            | GenericFakeChatModel(messages=iter(["Compiled prompt"]))
-        )
-        with patch("api.graph.invoke_composer", composer), \
+        fake_llm = GenericFakeChatModel(messages=iter([
+            AIMessage(content="", additional_kwargs={"tool_calls": [{
+                "id": "s1",
+                "type": "function",
+                "function": {
+                    "name": "save_compiled_plan",
+                    "arguments": json.dumps({"steps": [{"path": "g.py", "goal": "g", "prompt": "do g"}]}),
+                },
+            }]}),
+            "Compiled prompt",
+        ]))
+        context_chain = ChatPromptTemplate.from_messages([MessagesPlaceholder("messages")]) | fake_llm
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch("api.graph.invoke_composer", composer), \
              patch("api.chains.context_compiler.context_compiler_chain", context_chain):
             with TestClient(app).stream(
-                "POST", "/api/generate", json={"message": "hello", "thread_id": "t2"}
+                "POST", "/api/generate",
+                json={"message": "build it", "thread_id": "t2", "cwd": tmp},
             ) as response:
                 text = "".join(response.iter_text())
+            saved = json.loads((Path(tmp) / "plan.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved["steps"][0]["prompt"], "do g")
         self.assertIn(f"{NODE_COLORS['context_subagent']}[context_compiler]\033[0m", text)
         self.assertIn("Compiled prompt", text)
         self.assertNotIn("coder_node", text)
@@ -335,7 +451,7 @@ class GraphTests(unittest.TestCase):
     def test_generate_endpoint_heartbeats_during_silence(self):
         async def slow_stream():
             await asyncio.sleep(0.05)
-            yield AIMessageChunk(content="hello"), {"langgraph_node": "coder_agent"}
+            yield "messages", (AIMessageChunk(content="hello"), {"langgraph_node": "coder_agent"})
 
         fake_graph = SimpleNamespace(astream=lambda *args, **kwargs: slow_stream())
         with patch("api.main.graph", fake_graph), \
@@ -346,6 +462,62 @@ class GraphTests(unittest.TestCase):
                 text = "".join(response.iter_text())
         self.assertIn(HEARTBEAT, text)
         self.assertIn(f"{NODE_COLORS['coder_agent']}[coder_node]\033[0m\nhello", text)
+
+    def test_generate_endpoint_heartbeats_during_empty_tool_arg_chunks(self):
+        async def fake_stream():
+            # Continuous reasoning/tool-arg chunks with content="" keep LangGraph busy
+            # while sending zero bytes to curl for longer than HEARTBEAT_SECONDS.
+            for _ in range(25):
+                await asyncio.sleep(0.004)
+                yield "messages", (AIMessageChunk(content="", additional_kwargs={"reasoning_content": "t"}), {"langgraph_node": "context_subagent"})
+            yield "messages", (AIMessageChunk(content="summary"), {"langgraph_node": "context_subagent"})
+
+        fake_graph = SimpleNamespace(astream=lambda *args, **kwargs: fake_stream())
+        with patch("api.main.graph", fake_graph), \
+             patch("api.main.HEARTBEAT_SECONDS", 0.015):
+            with TestClient(app).stream(
+                "POST", "/api/generate", json={"message": "hi", "thread_id": "hb2"}
+            ) as response:
+                text = "".join(response.iter_text())
+        self.assertIn(HEARTBEAT, text)
+        self.assertIn("summary", text)
+
+    def test_run_plan_streams_per_file_progress_and_flags_missing_files(self):
+        async def fake_coder(prompt, workspace, config=None):
+            if prompt == "Prompt A":
+                write_project_file.invoke({"path": "app/a.py", "content": "x = 1\n"}, config=config)
+                return AIMessage(content="Writing app/a.py.")
+            return AIMessage(
+                content="Trying app/b.py.",
+                invalid_tool_calls=[{
+                    "name": "write_project_file",
+                    "args": "{broken",
+                    "error": "malformed json",
+                    "id": "bad1",
+                    "type": "invalid_tool_call",
+                }],
+            )
+
+        composer = AsyncMock(return_value=AIMessage(
+            content="", tool_calls=[tool_call("run_plan", {}, "call_1")]
+        ))
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "plan.json").write_text(json.dumps({
+                "steps": [
+                    {"path": "app/a.py", "goal": "a", "prompt": "Prompt A"},
+                    {"path": "app/b.py", "goal": "b", "prompt": "Prompt B"},
+                ]
+            }), encoding="utf-8")
+            with patch("api.graph.invoke_composer", composer), \
+                 patch("api.graph.invoke_coder", fake_coder):
+                with TestClient(app).stream(
+                    "POST", "/api/generate",
+                    json={"message": "proceed", "thread_id": "progress", "cwd": tmp},
+                ) as response:
+                    text = "".join(response.iter_text())
+        self.assertIn("✓ wrote app/a.py", text)
+        self.assertIn("⚠ app/b.py: file was not written", text)
+        self.assertIn("invalid tool call", text)
 
 
 if __name__ == "__main__":
