@@ -56,7 +56,7 @@ def create_step_plan(steps: list[Step], config: RunnableConfig) -> str:
 
 @tool
 def code_now(prompt: str) -> str:
-    """Send one self-contained coding prompt directly to the coder."""
+    """Send one self-contained single-file coding prompt directly to the coder."""
     return prompt
 
 

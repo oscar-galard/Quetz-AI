@@ -3,18 +3,19 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
-from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 
 from api.chains.coder import CODER_SYSTEM
 from api.chains.composer import composser_prompt
 from api.chains.context_compiler import context_compiler_prompt
 from api.graph import graph
-from api.main import app
+from api.main import HEARTBEAT, NODE_COLORS, app
 from api.tools import create_step_plan, read_project_file, read_skill_file, write_project_file
 
 
@@ -230,7 +231,7 @@ class GraphTests(unittest.TestCase):
                 "POST", "/api/generate", json={"message": "hello", "thread_id": "t2"}
             ) as response:
                 text = "".join(response.iter_text())
-        self.assertIn("\033[1;35m[context_subagent]\033[0m", text)
+        self.assertIn(f"{NODE_COLORS['context_subagent']}[context_subagent]\033[0m", text)
         self.assertIn("Compiled prompt", text)
         self.assertNotIn("coder_agent", text)
 
@@ -246,8 +247,51 @@ class GraphTests(unittest.TestCase):
                 chunks = list(response.iter_text())
                 self.assertEqual(response.status_code, 200)
                 self.assertEqual(response.headers["content-type"], "text/plain; charset=utf-8")
-        self.assertEqual("".join(chunks), "\n\033[1;34m[composer_agent]\033[0m\nHi there")
+        self.assertEqual(
+            "".join(chunks),
+            f"\n{NODE_COLORS['composer_agent']}[composer_agent]\033[0m\nHi there",
+        )
         self.assertGreater(len(chunks), 1)
+
+    def test_code_now_runs_coder_once_without_plan(self):
+        async def run():
+            composer = AsyncMock(return_value=AIMessage(
+                content="",
+                tool_calls=[tool_call("code_now", {"prompt": "Create hello.py"}, "call_1")],
+            ))
+            context = AsyncMock()
+            coder = AsyncMock(return_value=AIMessage(content="Wrote hello.py"))
+            with tempfile.TemporaryDirectory() as tmp:
+                with patch("api.graph.invoke_composer", composer), \
+                     patch("api.graph.invoke_context_compiler", context), \
+                     patch("api.graph.invoke_coder", coder):
+                    result = await graph.ainvoke(
+                        {"messages": [{"role": "user", "content": "make a hello world in hello.py"}]},
+                        config={"configurable": {"thread_id": "fast", "cwd": tmp}},
+                    )
+                self.assertFalse((Path(tmp) / "plan.json").exists())
+            coder.assert_awaited_once()
+            self.assertEqual(coder.await_args.args[0], "Create hello.py")
+            self.assertEqual(coder.await_args.args[1], str(Path(tmp).resolve()))
+            context.assert_not_awaited()
+            self.assertEqual(result["messages"][-1].content, "Done.")
+
+        asyncio.run(run())
+
+    def test_generate_endpoint_heartbeats_during_silence(self):
+        async def slow_stream():
+            await asyncio.sleep(0.05)
+            yield AIMessageChunk(content="hello"), {"langgraph_node": "coder_agent"}
+
+        fake_graph = SimpleNamespace(astream=lambda *args, **kwargs: slow_stream())
+        with patch("api.main.graph", fake_graph), \
+             patch("api.main.HEARTBEAT_SECONDS", 0.01):
+            with TestClient(app).stream(
+                "POST", "/api/generate", json={"message": "hi", "thread_id": "hb"}
+            ) as response:
+                text = "".join(response.iter_text())
+        self.assertIn(HEARTBEAT, text)
+        self.assertIn(f"{NODE_COLORS['coder_agent']}[coder_agent]\033[0m\nhello", text)
 
 
 if __name__ == "__main__":
