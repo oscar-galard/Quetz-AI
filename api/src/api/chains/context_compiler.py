@@ -53,7 +53,7 @@ context_compiler_prompt = ChatPromptTemplate.from_messages([
         "prompt at a time with fresh memory, has NO read tools and cannot run "
         "commands, and writes ONE file per step by calling "
         "write_project_file(path, content) ONCE with the complete file "
-        "content (overwriting the whole file). It never sees plan.json, other "
+        "content (overwriting the whole file). It never sees .quetz/plan.json, other "
         "steps, this conversation, or step numbers.\n\n"
         "Work in three phases:\n"
         "1. UNDERSTAND. Batch independent reads in one turn. Read "
@@ -85,7 +85,7 @@ context_compiler_prompt = ChatPromptTemplate.from_messages([
         "foundations-first (models/config -> store/graph -> routers/main -> "
         "tests/docs). Each step has:\n"
         "- path: the single relative file path this step writes (never "
-        "plan.json, no dot-files).\n"
+        ".quetz/plan.json, no dot-files).\n"
         "- goal: one-line goal of this file.\n"
         "- skills: only real skill filenames from index.md that informed "
         "this step ([] if none).\n"
@@ -118,7 +118,7 @@ context_compiler_prompt = ChatPromptTemplate.from_messages([
         "save_compiled_plan succeeds, reply with a short summary (under 250 "
         "words, no full code blocks): the shared architecture in 3-5 bullets, "
         "the ordered list of files to be written, and ask the user to reply "
-        "'proceed' to run (or review/edit plan.json first).",
+        "'proceed' to run (or review/edit .quetz/plan.json first).",
     ),
     MessagesPlaceholder("messages"),
 ])
@@ -131,7 +131,7 @@ MAX_COMPILER_TURNS = 12
 
 
 async def invoke_context_compiler(messages, cwd, config=None):
-    plan_path = Path(cwd) / "plan.json"
+    plan_path = Path(cwd) / ".quetz" / "plan.json"
     draft = plan_path.read_text(encoding="utf-8") if plan_path.is_file() else '{"steps": []}'
     user_text = "\n\n".join(
         m.content if isinstance(m.content, str) else str(m.content)
@@ -149,7 +149,7 @@ async def invoke_context_compiler(messages, cwd, config=None):
             f"User request:\n{user_text}\n\n"
             f"Composer notes (context from technical lead; do not re-check files it says are absent):\n"
             f"{composer_notes or '(none)'}\n\n"
-            f"Draft plan.json:\n{draft}\n\n"
+            f"Draft .quetz/plan.json:\n{draft}\n\n"
             "Understand the workspace, design one unified architecture, divide "
             "it into one step per file with SPECIFICATION prompts (no source "
             "code), and save them with save_compiled_plan."
@@ -189,5 +189,5 @@ async def invoke_context_compiler(messages, cwd, config=None):
             "for every file before summarizing."
         ))
     return reply if saved else AIMessage(
-        content="Could not finish compiling plan.json. Please retry or narrow the request."
+        content="Could not finish compiling .quetz/plan.json. Please retry or narrow the request."
     )

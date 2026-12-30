@@ -5,7 +5,7 @@ CPPFLAGS = -Iinclude
 
 LDLIBS = -lcurl
 
-TARGET = quetz-ai
+TARGET = chat-cli
 TEST_TARGET = chat_service_test
 
 SRC = \

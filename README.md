@@ -384,9 +384,12 @@ uv run uvicorn api.main:app --port 8000 --reload
 ### Build and run the terminal client
 
 ```bash
-make -k
-# move the executable to your path
+make -C cli            # builds cli/chat-cli
+install -Dm755 launch-script.sh ~/.local/bin/quetz-ai
 ```
+
+Run `quetz-ai` from any project directory: it starts the API (if needed) and launches the CLI with that directory as the workspace.
+
 
 The terminal client communicates with the backend through an HTTP API and supports interactive execution.
 

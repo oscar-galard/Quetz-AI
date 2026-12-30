@@ -17,6 +17,7 @@ from .chains.coder import invoke_coder
 from .chains.composer import invoke_composer
 from .chains.context_compiler import invoke_context_compiler
 from .tools import (
+    _plan_path,
     _workspace,
     code_now,
     create_step_plan,
@@ -35,9 +36,9 @@ def after_composer(state: ChatState) -> Literal["composer_tools", "END"]:
         return "composer_tools"
     return "END"
 
-def _plan_compiled(workspace: Path) -> bool:
+def _plan_compiled(config: RunnableConfig) -> bool:
     try:
-        plan = json.loads((workspace / "plan.json").read_text(encoding="utf-8"))
+        plan = json.loads(_plan_path(config).read_text(encoding="utf-8"))
         steps = plan.get("steps") or []
     except (OSError, json.JSONDecodeError):
         return False
@@ -55,7 +56,7 @@ def after_composer_tools(state: ChatState, config: RunnableConfig) -> Literal["c
     if any(isinstance(m, ToolMessage) and m.name == "create_step_plan" for m in recent):
         return "context_subagent"
     if any(isinstance(m, ToolMessage) and m.name == "run_plan" for m in recent):
-        return "coder_agent" if _plan_compiled(_workspace(config)) else "context_subagent"
+        return "coder_agent" if _plan_compiled(config) else "context_subagent"
     if any(isinstance(m, ToolMessage) and m.name == "code_now" and m.status != "error" for m in recent):
         return "coder_agent"
     return "composer_agent"
@@ -75,7 +76,7 @@ async def coder_node(state: ChatState, config: RunnableConfig) -> dict:
         if isinstance(msg, ToolMessage) and msg.name == "code_now" and msg.status != "error":
             await invoke_coder(msg.content, str(workspace), config)
             return {"messages": [AIMessage(content="Done.")]}
-    plan = json.loads((workspace / "plan.json").read_text(encoding="utf-8"))
+    plan = json.loads(_plan_path(config).read_text(encoding="utf-8"))
     writer = get_stream_writer()
     results = []
     failures = []

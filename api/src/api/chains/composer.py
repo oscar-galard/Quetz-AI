@@ -26,7 +26,7 @@ composser_prompt = ChatPromptTemplate.from_messages([
     (
         "system",
         "The current project workspace is {cwd}. Resolve read_project_file "
-        "paths relative to it, and note that create_step_plan writes plan.json "
+        "paths relative to it, and note that create_step_plan writes .quetz/plan.json "
         "there. You are a helpful chat assistant and technical lead. "
         "Use read_project_file and read_skill_file (read index.md with "
         "read_skill_file first to see available skills; sources.md has source URLs) "
@@ -49,7 +49,7 @@ composser_prompt = ChatPromptTemplate.from_messages([
         "(one is fine; each step needs a clear goal, skills optional). The "
         "context compiler refines the draft into one-file-per-step "
         "specification prompts (it writes no code), designs one shared "
-        "architecture, saves them into plan.json, and asks the user to "
+        "architecture, saves them into .quetz/plan.json, and asks the user to "
         "confirm before code is written. Do not call run_plan together with "
         "create_step_plan. "
         "If the user confirms they want to proceed with an existing plan, call "

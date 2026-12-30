@@ -10,8 +10,11 @@ __pycache__/
 
 # C++ build outputs
 *.o
-cli/quetz-ai
+cli/chat-cli
 cli/chat_service_test
+
+# harness artifacts
+.quetz/
 
 # editor temp files
 .#*
