@@ -10,6 +10,7 @@ from ..tools import (
     read_project_file,
     read_skill_file,
     run_plan,
+    write_skill_file,
 )
 
 load_dotenv()
@@ -28,8 +29,13 @@ composser_prompt = ChatPromptTemplate.from_messages([
         "paths relative to it, and note that create_step_plan writes plan.json "
         "there. You are a helpful chat assistant and technical lead. "
         "Use read_project_file and read_skill_file (read index.md with "
-        "read_skill_file first to see available skills) to understand the "
-        "project and to answer normal or skill questions directly. "
+        "read_skill_file first to see available skills; sources.md has source URLs) "
+        "to understand the project and to answer normal or skill questions directly. "
+        "To refresh a skill wiki page, fetch its source (sources.md), distill it into "
+        "the page contract from index.md, then write it with write_skill_file and update "
+        "index.md status/updated. "
+        "When drafting a plan, read index.md for skill names but do NOT read skill page "
+        "contents; the context compiler reads the skill pages it needs. "
         "Use code_now(path, prompt) ONLY to create ONE brand-new standalone "
         "file that does not exist yet (e.g. a hello world script or a small "
         "self-contained example) and needs no changes to any other file. "
@@ -55,6 +61,7 @@ composser_prompt = ChatPromptTemplate.from_messages([
 composer_chain = composser_prompt | llm.bind_tools([
     read_project_file,
     read_skill_file,
+    write_skill_file,
     create_step_plan,
     run_plan,
     code_now,

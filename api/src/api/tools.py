@@ -28,6 +28,21 @@ def read_skill_file(path: str) -> str:
 
 
 @tool
+def write_skill_file(path: str, content: str) -> str:
+    """Create or update a skill wiki page by relative path (e.g. backend/fastapi.md). Use to keep the wiki current."""
+    root = SKILLS_ROOT.resolve()
+    target = (SKILLS_ROOT / path).resolve()
+    if not target.is_relative_to(root) or target == root:
+        raise ToolException(f"Invalid skill path: {path!r}")
+    relative = target.relative_to(root)
+    if any(part.startswith(".") for part in relative.parts):
+        raise ToolException(f"Invalid skill path: {path!r}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(content, encoding="utf-8")
+    return f"Wrote {relative.as_posix()}"
+
+
+@tool
 def read_project_file(path: str, config: RunnableConfig) -> str:
     """Read a project-root file by relative path (e.g. specs.md or agents.md)."""
     root = _workspace(config).resolve()

@@ -23,6 +23,7 @@ from .tools import (
     read_project_file,
     read_skill_file,
     run_plan,
+    write_skill_file,
 )
 
 
@@ -108,7 +109,7 @@ builder.add_node("composer_agent", composer_node)
 builder.add_node(
     "composer_tools",
     ToolNode(
-        [read_project_file, read_skill_file, create_step_plan, run_plan, code_now],
+        [read_project_file, read_skill_file, write_skill_file, create_step_plan, run_plan, code_now],
         handle_tool_errors=(ToolException,),
     ),
 )

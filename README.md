@@ -296,44 +296,25 @@ The system should remain modular, replaceable, and understandable without introd
 
 ## Knowledge Wiki
 
-The Context Compiler uses a collection of Markdown files containing curated development knowledge.
+The Context Compiler reads a curated Markdown wiki under `api/src/api/skills/`.
 
-The wiki is organized around the technologies and conventions used in the development stack.
-
-Example:
+The wiki is an agent-maintained catalog (`index.md`) of small, distilled skill pages (not repo dumps). Each page records its source, update date, and scope; `sources.md` keeps the source URLs. The agent refreshes a page on demand by distilling its source into the page contract and bumping the catalog row (no manual copy-paste, no background crawler).
 
 ```
-knowledge/
-├── architecture/
-│   ├── clean-architecture.md
-│   └── design-patterns.md
-│
-├── backend/
-│   ├── fastapi.md
-│   ├── uvicorn.md
-│   ├── pydantic.md
-│   ├── langchain.md
-│   └── langgraph.md
-│
-├── frontend/
-│   ├── react.md
-│   ├── typescript.md
-│   ├── vite.md
-│   ├── tailwind.md
-│   └── shadcn.md
-│
-├── infrastructure/
-│   ├── docker.md
-│   ├── github-actions.md
-│   └── postgresql.md
-│
-└── conventions/
-    └── ponytail.md
+api/src/api/skills/
+  index.md                 # catalog: path | covers | source | updated | status
+  sources.md               # provenance (name -> source URL)
+  architecture/            clean-architecture, design-patterns, simple-software-patterns
+  conventions/             hexagonal-python, hexagonal-typescript
+  backend/                 fastapi, pydantic, uvicorn, langchain(+rag/middleware/deps), langgraph(+persistence/hitl/cli)
+  frontend/                typescript, react-ts, vite, react-*, tailwind, shadcn*
+  infra/                   docker-*, github-actions, postgresql
+  cpp/                     cpp, cpp-build-setup, cmake, profilers, sanitizers
+  rocm/                    rocm-setup, rocm-docker, rocm-kernel-design, hip, cuda->rocm, gpu-memory-model
+  notes/                   laya
 ```
 
-The knowledge base is intended to be extensible.
-
-Developers can add their own conventions, implementation examples, and technical references without modifying the orchestration logic.
+Pages start as `missing` in the catalog and become `ready` once distilled. Ground truth for versions stays in `pyproject.toml`/`uv.lock` (Python) and `package.json` (frontend). Extend it by adding a source to `sources.md` and a row to `index.md` — no orchestration code changes.
 
 ## Tech Stack
 
