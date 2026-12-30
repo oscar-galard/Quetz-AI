@@ -3,6 +3,7 @@ CXX = g++
 CXXFLAGS = -std=c++23 -Wall -Wextra -Wpedantic -O2
 CPPFLAGS = -Iinclude
 
+LDFLAGS =
 LDLIBS = -lcurl
 
 TARGET = chat-cli
@@ -21,11 +22,13 @@ TEST_SRC = \
 OBJ = $(SRC:.cpp=.o)
 TEST_OBJ = $(TEST_SRC:.cpp=.o)
 
+-include Makefile.local
+
 $(TARGET): $(OBJ)
-	$(CXX) $(CXXFLAGS) -o $@ $^ $(LDLIBS)
+	$(CXX) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 $(TEST_TARGET): $(TEST_OBJ)
-	$(CXX) $(CXXFLAGS) -o $@ $^
+	$(CXX) $(LDFLAGS) -o $@ $^
 
 %.o: %.cpp
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -c $< -o $@

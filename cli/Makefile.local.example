@@ -1,0 +1,15 @@
+# Local-only build optimizations (ignored by git via .gitignore).
+# To use, copy this file to Makefile.local and uncomment only the flags that
+# match your CPU and toolchain. The shared Makefile builds without this file.
+# Run `make clean` after changing Makefile.local so objects rebuild.
+
+# Tune generated code for the machine running the compiler:
+# CXXFLAGS += -march=native
+
+# Or target a specific CPU architecture explicitly (for this machine or another):
+# CXXFLAGS += -march=znver2
+
+# Link-time optimization: must be passed at both compile and link time.
+# (-flto=auto runs parallel LTO threads during linking.)
+# CXXFLAGS += -flto
+# LDFLAGS += -flto

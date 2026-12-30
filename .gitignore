@@ -12,6 +12,7 @@ __pycache__/
 *.o
 cli/chat-cli
 cli/chat_service_test
+Makefile.local
 
 # harness artifacts
 .quetz/
